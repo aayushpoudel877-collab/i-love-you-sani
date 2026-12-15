@@ -7,52 +7,59 @@
 <style>
   html, body { margin: 0; height: 100%; background: #07050a; overflow: hidden; }
   canvas { display: block; width: 100vw; height: 100vh; }
-  #music { position: fixed; right: 16px; bottom: 16px; padding: 10px 16px; border: 1px solid #ff9cc255; border-radius: 999px;
-    background: #1a0f18cc; color: #ffd6e6; font: 15px Georgia, serif; cursor: pointer; }
+  #music { position: fixed; right: 14px; top: 14px; width: 46px; height: 46px; border: 1px solid #ff9cc255; border-radius: 50%;
+    background: #1a0f18cc; color: #ffd6e6; font-size: 20px; line-height: 1; cursor: pointer; }
 </style>
 </head>
 <body>
 <canvas id="c" aria-label="I love you - Sani: her portrait and a rose drawn with 'I love you' in many languages"></canvas>
-<button id="music" aria-label="Play music">♪ tap for music</button>
+<button id="music" aria-label="Play music">🔇</button>
 <script>
-// music: a soft piano-like arpeggio made in the browser; starts on the first tap because browsers block autoplay
+// music: a soft piano loop made in the browser, rendered once to a WAV and played by an <audio> element
+// (louder and more reliable than live Web Audio, and plays on iPhones with the silent switch on)
 const CHORDS = [[48, 55, 64, 67, 71], [45, 52, 60, 64, 67], [41, 48, 57, 60, 64], [43, 50, 59, 62, 65]]; // Cmaj7 Am7 Fmaj7 G7
-let ac, out, nextT = 0, step = 0, playing = false;
+const music = new Audio(), btn = document.getElementById("music");
+music.loop = true;
+let wantOn = true;                                  // on unless she taps the button to stop it
 const hz = m => 440 * 2 ** ((m - 69) / 12);
-function note(m, t, len, vol) {
-  for (const [type, mul, v] of [["triangle", 1, 1], ["sine", 2, 0.25]]) {
-    const o = ac.createOscillator(), g = ac.createGain();
-    o.type = type; o.frequency.value = hz(m) * mul;
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * v, t + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
-    o.connect(g).connect(out); o.start(t); o.stop(t + len);
+async function makeLoop() {
+  const SR = 44100, STEP = 0.42, LEN = 32 * STEP, TAIL = 4;
+  const ac = new OfflineAudioContext(1, Math.round(SR * (LEN + TAIL)), SR), out = ac.createGain();
+  const d = ac.createDelay(), fb = ac.createGain(), lp = ac.createBiquadFilter();   // soft echo for a bit of room
+  d.delayTime.value = 0.33; fb.gain.value = 0.35; lp.frequency.value = 2200;
+  out.connect(ac.destination); out.connect(d).connect(lp).connect(fb).connect(d); lp.connect(ac.destination);
+  const note = (m, t, len, vol) => {
+    for (const [type, mul, v] of [["triangle", 1, 1], ["sine", 2, 0.25]]) {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = type; o.frequency.value = hz(m) * mul;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * v, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      o.connect(g).connect(out); o.start(t); o.stop(t + len);
+    }
+  };
+  for (let s = 0; s < 32; s++) {
+    const c = CHORDS[s >> 3], i = s % 8, t = s * STEP;
+    note(c[[0, 1, 2, 3, 4, 3, 2, 1][i]], t, 1.6, 0.12);
+    if (i === 0) note(c[0] - 12, t, 3.4, 0.14);
   }
+  const all = (await ac.startRendering()).getChannelData(0), n = Math.round(SR * LEN);
+  const x = all.slice(0, n);
+  for (let i = n; i < all.length; i++) x[i - n] += all[i];   // wrap the ringing tail onto the start: no click at the loop point
+  let peak = 0; for (const v of x) peak = Math.max(peak, Math.abs(v));
+  const v = new DataView(new ArrayBuffer(44 + n * 2)), str = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, (x[i] / peak) * 0.9 * 32767, true);   // normalise to 90% loudness
+  return URL.createObjectURL(new Blob([v], { type: "audio/wav" }));
 }
-function tick() {
-  if (nextT < ac.currentTime) nextT = ac.currentTime + 0.05;   // tab was in the background: don't burst-play missed notes
-  while (nextT < ac.currentTime + 0.3) {
-    const c = CHORDS[(step >> 3) % 4], i = step % 8;
-    note(c[[0, 1, 2, 3, 4, 3, 2, 1][i]], nextT, 1.6, 0.12);
-    if (i === 0) note(c[0] - 12, nextT, 3.4, 0.14);
-    nextT += 0.42; step++;
-  }
-}
-function toggleMusic() {
-  if (!ac) {
-    ac = new AudioContext(); out = ac.createGain();
-    const d = ac.createDelay(), fb = ac.createGain(), lp = ac.createBiquadFilter();   // soft echo for a bit of room
-    d.delayTime.value = 0.33; fb.gain.value = 0.35; lp.frequency.value = 2200;
-    out.connect(ac.destination); out.connect(d).connect(lp).connect(fb).connect(d); lp.connect(ac.destination);
-    setInterval(tick, 100);
-  }
-  playing = !playing;
-  out.gain.setTargetAtTime(playing ? 0.8 : 0, ac.currentTime, 0.3);
-  const b = document.getElementById("music");
-  b.textContent = playing ? "♪" : "♪ off"; b.setAttribute("aria-label", playing ? "Mute music" : "Play music");
-}
-document.getElementById("music").addEventListener("click", toggleMusic);
-const startAnywhere = e => { if (!ac && e.target.id !== "music") toggleMusic(); };
-addEventListener("pointerdown", startAnywhere); addEventListener("keydown", startAnywhere);
+const play = () => music.play().catch(() => {});    // browsers refuse sound before the first tap; the next tap retries
+const show = () => { btn.textContent = music.paused ? "🔇" : "🔊"; btn.setAttribute("aria-label", music.paused ? "Play music" : "Stop music"); };
+music.onplay = music.onpause = show;
+makeLoop().then(url => { music.src = url; if (wantOn) play(); });
+btn.addEventListener("click", () => { wantOn = music.paused; wantOn ? play() : music.pause(); });
+const kick = e => { if (wantOn && music.paused && music.src && e.target !== btn) play(); };
+for (const ev of ["pointerdown", "touchstart", "keydown"]) addEventListener(ev, kick);
 </script>
 <script>
 const EN = "I love you", NE = "म तिमीलाई माया गर्छु";
