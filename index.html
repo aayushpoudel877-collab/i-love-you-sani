@@ -10,21 +10,28 @@
 </style>
 </head>
 <body>
-<canvas id="c" aria-label="I love you - Sani: her sketch and a flower drawn by tiny glowing words"></canvas>
+<canvas id="c" aria-label="I love you - Sani: her portrait and a rose drawn with 'I love you' in many languages"></canvas>
 <script>
-const LOVE = ["I love you","म तिमीलाई माया गर्छु","मैं तुमसे प्यार करता हूँ","Je t'aime","Te amo","Ich liebe dich","Ti amo",
-  "사랑해요","愛してる","我爱你","Eu te amo","Я тебя люблю","Seni seviyorum","Aku cinta kamu","Mahal kita",
-  "Ik hou van je","Kocham cię","Σ'αγαπώ","أحبك","אני אוהב אותך","Anh yêu em","Nakupenda","Saya cintakan awak",
-  "ami tomake bhalobashi","Jag älskar dig","Rohayhu","Mi amas vin","Volim te","Szeretlek","Miluji tě"];
-const TEXT = "I love you- Sani";
-const N = 5200;
+const EN = "I love you", NE = "म तिमीलाई माया गर्छु";
+const LOVE = [EN, NE, "मैं तुमसे प्यार करता हूँ", "Je t'aime", "Te amo", "Ich liebe dich", "Ti amo",
+  "사랑해요", "愛してる", "我爱你", "Eu te amo", "Я тебя люблю", "Seni seviyorum", "Aku cinta kamu", "Mahal kita",
+  "Ik hou van je", "Kocham cię", "Σ'αγαπώ", "أحبك", "אני אוהבת אותך", "Anh yêu em", "Nakupenda", "Saya cintakan awak",
+  "আমি তোমাকে ভালোবাসি", "Jag älskar dig", "Rohayhu", "Mi amas vin", "Volim te", "Szeretlek", "Miluji tě",
+  "ฉันรักคุณ", "Mən səni sevirəm", "Ngiyakuthanda", "Ua here au ia oe", "Aloha au iā ʻoe", "நான் உன்னை காதலிக்கிறேன்"];
+const say = w => w + "- Sani";
+const N = 2600, NT = 900;                       // phrases in total / phrases that spell the name line
+const FONT = 'Georgia, "Noto Sans Devanagari", "Nirmala UI", serif';
+// timeline (seconds)
+const T_FLOWER = 7, T_BOTH = 14, Z_IN = 19, Z_HOLD = 22.5, Z_OUT = 25, Z_DONE = 28, T_REAL = 29, T_REAL_DONE = 36;
+const ZOOM = 9;
+// her ear in photo coords (0..1), where the rose goes at the end
+const EAR = { x: 0.15, y: 0.36 };
 
 const cv = document.getElementById("c"), ctx = cv.getContext("2d");
-let W, H, DPR;
+let W, H, DPR, fs;
 
-// Sample N points from whatever `draw(g, w, h)` paints on an offscreen canvas.
-// Each point keeps the colour it was painted with.
-function sample(draw, w, h, n, darkIsInk) {
+// Sample points from whatever `draw` paints offscreen; each point keeps its painted colour.
+function sample(draw, w, h, darkIsInk) {
   const off = document.createElement("canvas"); off.width = w; off.height = h;
   const g = off.getContext("2d", { willReadFrequently: true });
   draw(g, w, h);
@@ -35,24 +42,21 @@ function sample(draw, w, h, n, darkIsInk) {
     if (ink > 60 && Math.random() < ink / 255)
       pool.push({ x: x / w, y: y / h, c: darkIsInk ? null : `rgb(${px[i]},${px[i+1]},${px[i+2]})` });
   }
-  const out = [];
-  for (let k = 0; k < n; k++) out.push(pool[(Math.random() * pool.length) | 0]);
-  return out;
+  return pool.sort(() => Math.random() - 0.5);
 }
+const take = (pool, n) => Array.from({ length: n }, (_, i) => pool[i % pool.length]);
 
 function drawFlower(g, w, h) {
   const cx = w / 2, cy = h * 0.36;
-  // stem + leaves
   g.strokeStyle = "#3fe0a0"; g.lineWidth = w * 0.03; g.lineCap = "round";
   g.beginPath(); g.moveTo(cx, cy + h * 0.1); g.quadraticCurveTo(cx - w * 0.06, h * 0.7, cx, h * 0.97); g.stroke();
   g.fillStyle = "#36c98e";
   for (const s of [-1, 1]) {
     g.beginPath(); g.ellipse(cx + s * w * 0.12, h * (s < 0 ? 0.66 : 0.76), w * 0.13, w * 0.04, s * -0.5, 0, 7); g.fill();
   }
-  // layered petals, outer ones darker
-  for (let layer = 0; layer < 4; layer++) {
+  for (let layer = 0; layer < 4; layer++) {           // layered petals, outer ones darker
     const r = w * (0.36 - layer * 0.075), k = 6 - layer;
-    g.fillStyle = ["#c9406e", "#e0628c", "#f08cb0", "#ffc2d8"][layer];
+    g.fillStyle = ["#d9467a", "#ec6c98", "#f795bb", "#ffc8dc"][layer];
     for (let p = 0; p < k; p++) {
       const a = (p / k) * Math.PI * 2 + layer * 0.5;
       g.beginPath();
@@ -61,99 +65,152 @@ function drawFlower(g, w, h) {
     }
   }
 }
-
-function drawText(g, w, h) {
+function drawName(g, w, h) {
   g.fillStyle = "#ffd6e6"; g.textAlign = "center"; g.textBaseline = "middle";
   g.font = `italic 700 ${h * 0.7}px Georgia, serif`;
-  g.fillText(TEXT, w / 2, h / 2);
+  g.fillText(say(EN), w / 2, h / 2);
 }
 
-let her, flower, text, parts = [], phase = -1, clock = 0, last = 0;
+let her, flower, bloom, name, photo, rose, parts = [], phase = -1, clock = 0, last = 0, nh = 0, focus = null;
 
-// Place sampled points (0..1) into a screen box and give them a colour.
-function place(pts, box, color, wd = false) {
-  return pts.map(p => ({ x: box.x + p.x * box.w, y: box.y + p.y * box.h, c: p.c || color, wd }));
+const place = (pts, box, color, s = 1) => pts.map(p => ({ x: box.x + p.x * box.w, y: box.y + p.y * box.h, c: p.c || color, s }));
+
+function boxes() {
+  const portrait = H > W;
+  const th = Math.min(H * 0.1, W * 0.9 / 7.5);
+  const herH = H * 0.76, herW = herH * 325 / 884;
+  const fH = H * (portrait ? 0.7 : 0.76), fW = Math.min(fH * 0.77, W * 0.9);
+  const herC = { x: W / 2 - herW / 2, y: H * 0.04, w: herW, h: herH };
+  const fw = herW * 0.55, fh = fw * 520 / 400;           // rose tucked over her ear
+  return {
+    name: { x: W / 2 - th * 3.75, y: H * 0.84, w: th * 7.5, h: th },
+    herC, flowerC: { x: W / 2 - fW / 2, y: H * 0.05, w: fW, h: fH },
+    herL: portrait ? { x: W * 0.02, y: H * 0.06, w: herW * 0.95, h: herH * 0.95 } : { x: W / 2 - herW * 1.05, y: H * 0.04, w: herW, h: herH },
+    flowerR: portrait ? { x: W * 0.42, y: H * 0.22, w: W * 0.56, h: H * 0.58 } : { x: W / 2 + herW * 0.05, y: H * 0.1, w: fW * 0.8, h: fH * 0.85 },
+    ear: { x: herC.x + EAR.x * herW - fw / 2, y: herC.y + EAR.y * herH - fh * 0.36, w: fw, h: fh },
+  };
 }
 
 function layout(ph) {
-  const portrait = H > W, s = Math.min(W, H);
-  const th = Math.min(H * 0.11, W * 0.9 / 7.5); // keep the 900x120 text aspect
-  const textBox = { x: W / 2 - th * 3.75, y: H * (portrait ? 0.84 : 0.83), w: th * 7.5, h: th };
-  const nT = 1300, nMain = N - nT;
-  const tPts = place(text.slice(0, nT), textBox, null);
-  const herH = H * 0.76, herW = herH * 300 / 815;
-  if (ph === 0) return place(her.slice(0, nMain), { x: W / 2 - herW / 2, y: H * 0.04, w: herW, h: herH }, "#f6e9f0").concat(tPts);
-  const fH = H * (portrait ? 0.7 : 0.76), fW = Math.min(fH * 0.75, W * 0.9);
-  if (ph === 1) return place(flower.slice(0, nMain), { x: W / 2 - fW / 2, y: H * 0.05, w: fW, h: fH }, null, true).concat(tPts);
-  // finale: her on the left, flower on the right, sharing the drones
-  const nh = (nMain * 0.58) | 0;
-  const hb = portrait ? { x: W * 0.02, y: H * 0.06, w: herW * 0.95, h: herH * 0.95 }
-                      : { x: W / 2 - herW * 1.05, y: H * 0.04, w: herW, h: herH };
-  const fb = portrait ? { x: W * 0.42, y: H * 0.22, w: W * 0.56, h: H * 0.58 }
-                      : { x: W / 2 + herW * 0.05, y: H * 0.1, w: fW * 0.8, h: fH * 0.85 };
-  return place(her.slice(0, nh), hb, "#f6e9f0")
-    .concat(place(flower.slice(0, nMain - nh), fb, null, true)).concat(tPts);
+  const b = boxes(), nMain = N - NT;
+  const tail = place(name, b.name, null, 0.3);
+  nh = (nMain * 0.55) | 0;
+  if (ph === 0) return place(take(her, nMain), b.herC, "#f3e6ee").concat(tail);
+  if (ph === 1) return place(take(flower, nMain), b.flowerC, null).concat(tail);
+  if (ph === 2) return place(take(her, nh), b.herL, "#f3e6ee").concat(place(take(flower, nMain - nh), b.flowerR, null), tail);
+  return place(take(her, nh), b.herC, "#f3e6ee").concat(place(take(bloom, nMain - nh), b.ear, null, 0.28), tail);
 }
 
 function setPhase(ph) {
   phase = ph;
-  const targets = layout(ph);
-  targets.forEach((tg, i) => {
+  fs = Math.min(W, H) / 190;
+  layout(ph).forEach((tg, i) => {
     const p = parts[i];
-    p.tx = tg.x; p.ty = tg.y; p.tc = tg.c; p.wd = tg.wd;
+    p.tx = tg.x; p.ty = tg.y; p.tc = tg.c; p.s = tg.s;
     p.delay = Math.random() * 1.2; p.start = clock;
   });
+  if (ph === 2) {
+    // the zoom target: an English phrase near the rose's heart with the Nepali one right under it
+    const f = boxes().flowerR, cx = f.x + f.w / 2, cy = f.y + f.h * 0.34;
+    let best = nh;
+    for (let i = nh; i < N - NT; i++)
+      if (Math.hypot(parts[i].tx - cx, parts[i].ty - cy) < Math.hypot(parts[best].tx - cx, parts[best].ty - cy)) best = i;
+    const en = parts[best], ne = parts[best === nh ? nh + 1 : nh];
+    en.w = say(EN); ne.w = say(NE);
+    ne.tx = en.tx; ne.ty = en.ty + fs * 1.4;
+    focus = [en, ne];
+  }
 }
 
 function resize() {
   DPR = Math.min(devicePixelRatio || 1, 2);
   W = innerWidth; H = innerHeight;
   cv.width = W * DPR; cv.height = H * DPR;
-  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   if (phase >= 0) setPhase(phase);
 }
+
+const ease = x => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 
 function frame(now) {
   const dt = last ? Math.min(1, (now - last) / 1000) : 0; last = now;
   const t = (clock += dt);
-  const want = t < 7 ? 0 : t < 14 ? 1 : 2;
+  const want = t < T_FLOWER ? 0 : t < T_BOTH ? 1 : t < T_REAL ? 2 : 3;
   if (want !== phase) setPhase(want);
 
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = "#07050a"; ctx.fillRect(0, 0, W, H);
-  const fs = Math.max(5, Math.min(W, H) / 120), d = Math.max(1.4, Math.min(W, H) / 420);
-  ctx.textAlign = "center";
-  ctx.font = `${fs}px Georgia, "Noto Sans Devanagari", serif`;
-  for (const p of parts) {
+  // camera: dive into the English + Nepali pair, then back out to the drone view
+  const zp = t < Z_HOLD ? ease((t - Z_IN) / (Z_HOLD - Z_IN)) : 1 - ease((t - Z_OUT) / (Z_DONE - Z_OUT));
+  const z = 1 + (ZOOM - 1) * zp;
+  const fx = focus ? W / 2 + (focus[0].x - W / 2) * zp : W / 2, fy = focus ? H / 2 + (focus[0].y + fs * 0.7 - H / 2) * zp : H / 2;
+  const real = ease((t - T_REAL) / (T_REAL_DONE - T_REAL));
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalAlpha = 1; ctx.fillStyle = "#07050a"; ctx.fillRect(0, 0, W, H);
+  ctx.setTransform(DPR * z, 0, 0, DPR * z, DPR * (W / 2 - fx * z), DPR * (H / 2 - fy * z));
+
+  if (real > 0) {                                     // the real photo slowly takes over from the drones
+    const b = boxes().herC;
+    ctx.globalAlpha = real; ctx.drawImage(photo, b.x, b.y, b.w, b.h);
+    const e = boxes().ear;                            // a soft painted rose under the word-rose in her hair
+    ctx.globalAlpha = real * 0.75; ctx.shadowColor = "#ff5c9a"; ctx.shadowBlur = 12;
+    ctx.drawImage(rose, 0, 0, 400, 296, e.x, e.y, e.w, e.h * 296 / 520);
+    ctx.shadowBlur = 0;
+  }
+
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  let size = 0;
+  const vx0 = fx - W / 2 / z - 60, vx1 = fx + W / 2 / z + 60, vy0 = fy - H / 2 / z - 20, vy1 = fy + H / 2 / z + 20;
+  for (let i = 0; i < N; i++) {
+    const p = parts[i];
     const age = t - p.start - p.delay;
-    const k = 1 - Math.exp(-dt * (age <= 0 ? 0.6 : 3.5));
-    // hover like a drone: small slow orbit around its target
-    const hx = p.tx + Math.sin(t * p.sp + p.ph) * 1.3, hy = p.ty + Math.cos(t * p.sp * 0.8 + p.ph) * 1.3;
-    p.x += (hx - p.x) * k; p.y += (hy - p.y) * k;
+    const k = 1 - Math.exp(-dt * (age <= 0 ? 0.6 : 3));
+    // hover like a drone: a small slow orbit around its spot
+    p.x += (p.tx + Math.sin(t * p.sp + p.ph) * 1.2 - p.x) * k;
+    p.y += (p.ty + Math.cos(t * p.sp * 0.8 + p.ph) * 1.2 - p.y) * k;
     if (age > 0) p.c = p.tc;
-    const tw = 0.5 + 0.5 * Math.sin(t * 2 + p.ph) ** 2;
-    ctx.fillStyle = p.c;
-    if (p.w && p.wd) { ctx.globalAlpha = 0.5 * tw; ctx.fillText(p.w, p.x, p.y); } // a few drones carry words
-    ctx.globalAlpha = tw;
-    ctx.fillRect(p.x - d / 2, p.y - d / 2, d, d);
+    if (p.x < vx0 || p.x > vx1 || p.y < vy0 || p.y > vy1) continue;
+    if (phase === 2 && focus.includes(p)) continue;        // drawn on top below
+    let a = (0.45 + 0.4 * Math.sin(t * 2 + p.ph) ** 2) * (1 - 0.7 * zp);
+    if (phase === 3 && i < nh) a *= 1 - real;
+    if (a < 0.01) continue;
+    if (p.s !== size) ctx.font = `${fs * (size = p.s)}px ${FONT}`;
+    ctx.globalAlpha = a; ctx.fillStyle = p.c;
+    ctx.fillText(p.w, p.x, p.y);
+  }
+  if (focus && phase === 2) {
+    ctx.font = `${fs}px ${FONT}`;
+    ctx.fillStyle = "#fff"; ctx.shadowColor = "#ff6fa6"; ctx.shadowBlur = 6 * zp;
+    for (const p of focus) { ctx.globalAlpha = 0.6 + 0.4 * zp; ctx.fillText(p.w, p.x, p.y); }
+    ctx.shadowBlur = 0;
   }
   requestAnimationFrame(frame);
 }
 
-const img = new Image();
-img.onload = () => {
-  her = sample(g => g.drawImage(img, 0, 0, 300, 815), 300, 815, N, true);
-  flower = sample(drawFlower, 400, 520, N, false);
-  text = sample(drawText, 900, 120, N, false);
+const load = src => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.src = src; });
+Promise.all([load("sketch.png"), load("photo.jpg")]).then(([sk, ph]) => {
+  her = sample(g => g.drawImage(sk, 0, 0, 300, 815), 300, 815, true);
+  flower = sample(drawFlower, 400, 520, false);
+  rose = document.createElement("canvas"); rose.width = 400; rose.height = 520; drawFlower(rose.getContext("2d"), 400, 520);
+  bloom = flower.filter(p => p.y < 0.6);
+  name = take(sample(drawName, 900, 120, false), NT);
+  // soft oval edge so the photo melts into the night instead of a hard rectangle
+  photo = document.createElement("canvas"); photo.width = ph.width; photo.height = ph.height;
+  const g = photo.getContext("2d");
+  g.drawImage(ph, 0, 0);
+  g.globalCompositeOperation = "destination-in";
+  for (const [x1, y1] of [[ph.width, 0], [0, ph.height]]) {
+    const lg = g.createLinearGradient(0, 0, x1, y1);
+    lg.addColorStop(0, "rgba(0,0,0,0)"); lg.addColorStop(0.18, "#000"); lg.addColorStop(0.82, "#000"); lg.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = lg; g.fillRect(0, 0, ph.width, ph.height);
+  }
   resize();
   for (let i = 0; i < N; i++) parts.push({
     x: Math.random() * W, y: H + Math.random() * H * 0.5, c: "#ff9cc2",
-    w: i % 6 ? "" : LOVE[(i / 9) % LOVE.length | 0], sp: 0.6 + Math.random(), ph: Math.random() * 7
+    w: say(LOVE[i % LOVE.length]), sp: 0.6 + Math.random(), ph: Math.random() * 7
   });
+  setPhase(0);
   addEventListener("resize", resize);
   requestAnimationFrame(frame);
-};
-img.src = "sketch.png";
+});
 </script>
 </body>
 </html>
